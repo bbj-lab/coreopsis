@@ -10,22 +10,6 @@ source .venv/bin/activate
 dsets=(mimic-icu ucmc-icu nu-icu)
 export config_home=./src/coreopsis/config
 
-# harmonize medicines / respiratory data / sofa scoring with clifpy
-for h in mimic ucmc nu; do
-	python recipes/run_clifpy.py \
-		--data_dir "./data-raw/${h}-2.1.0" \
-		--out_dir /scratch/$(whoami) \
-		--waterfall \
-		--convert_doses_continuous \
-		--convert_doses_intermittent \
-		2>&1 | tee ./logs/clifpy-${h}.log
-
-	python recipes/run_sofa_scoring.py \
-		--data_dir "./data-raw/${h}-2.1.0" \
-		--out_dir /scratch/$(whoami) \
-		2>&1 | tee ./logs/sofa-${h}.log
-done
-
 python3 recipes/preprocessing.py
 
 # collate data
