@@ -58,7 +58,7 @@ tmux new -s co || tmux a -t co
 coreopsis run . | tee "logs/$(date --iso-8601=minutes).stdout"
 ```
 
-This runs the default (`standard`) federation over all three datasets for 10
+This runs the default (`standard`) federation over every declared dataset for 10
 rounds. Logs are not streamed unless `--stream` is passed. Some variations:
 
 ```sh
@@ -300,21 +300,22 @@ Interactive postprocessing:
 systemd-run --scope --user tmux new -s t3q || tmux a -t t3q
 srun -p tier3q \
  --time=8:00:00 \
+ --mem=100GB \
  --job-name=adhoc \
  --pty bash -i
 source .venv/bin/activate
 ```
 
-#SBATCH --partition=bbj-wanq
-#SBATCH --qos=bbj-wan_priority
+#SBATCH --partition=bbjq
+#SBATCH --qos=bbj_priority
 #SBATCH --gres=gpu:1
 #SBATCH --time=1-00:00:00
 
 With gpu:
 ```
 systemd-run --scope --user tmux new -s g1 || tmux a -t g1
-srun -p bbj-wanq \
- --qos=bbj-wan_priority \
+srun -p bbjq \
+ --qos=bbj_priority \
  --gres=gpu:1 \
  --time=8:00:00 \
  --job-name=adhoc \
