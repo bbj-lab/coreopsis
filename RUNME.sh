@@ -10,15 +10,6 @@ source .venv/bin/activate
 export vers=3.0.0
 export config_home=src/coreopsis/config
 
-# harmonize respiratory data
-for h in mimic ucmc nu rush eicu; do
-	python recipes/run_clifpy.py \
-		--data_dir "data-raw/${h}-${vers}" \
-		--out_dir /scratch/$(whoami) \
-		--waterfall \
-		2>&1 | tee ./logs/clifpy-${h}.log
-done
-
 python3 recipes/preprocessing.py
 
 export dsets=(data-raw/*-icu-3.0.0)

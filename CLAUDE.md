@@ -230,6 +230,9 @@ tables and figures get made locally.
 - The SLURM scripts also export `HF_HUB_OFFLINE=1`, so the
   `meta-llama/Llama-3.2-1B` config the models derive from has to already be in
   the local HF cache on the compute node.
-- toml/yaml/markdown formatting via taplo/prettier (`.taplo.toml`,
-  `.prettierrc.toml`; prose wraps at 81 columns, `proseWrap = "always"`, but yaml
-  at 100). Editor defaults live in `.vscode/settings.json`.
+- yaml/markdown formatting via prettier (`.prettierrc.toml`; prose wraps at 81
+  columns, `proseWrap = "always"`, but yaml at 100), and toml via tombi's VS Code
+  extension (`[tool.tombi]` in `pyproject.toml`; `tombi format`, on PyPI, does
+  the same in the repo). tombi sorts keys only where a schema asks, and
+  `[tool.tombi.schema]` turns schemas off, so keep a table's keys alphabetical by
+  hand. Editor defaults live in `.vscode/settings.json`.

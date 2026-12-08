@@ -1,23 +1,23 @@
 [project]
-    authors = [
+    authors         = [
         { name = "Michael C. Burkhart", email = "burkh4rt@uchicago.edu" },
         { name = "Luke Solo", email = "lsolo@uchicago.edu" },
         { name = "Inhyeok Lee", email = "ihlee@uchicago.edu" },
         { name = "S'Khaja Charles", email = "skhaja@uchicago.edu" },
         { name = "Brett K. Beaulieu-Jones", email = "beaulieujones@uchicago.edu" },
     ]
-    classifiers = [
+    classifiers     = [
         "Development Status :: 2 - Pre-Alpha",
         "Intended Audience :: Science/Research",
         "Natural Language :: English",
         "Programming Language :: Python :: 3",
     ]
-    dependencies = [
+    dependencies    = [
         "accelerate==0.34.2",
         "click<8.2",
         "clifpy==2.1.0",
-        "cocoa-tokenizer==26.9.1",
-        "cotorra==26.9.0",
+        "cocoa-tokenizer>=26.12",
+        "cotorra>=26.12",
         "flwr[simulation]==1.18.0",
         "huggingface_hub>=0.23.2,<1.0",
         "kaleido",
@@ -30,18 +30,18 @@
         "transformers==4.45.2",
         "typer==0.12.5",
     ]
-    description = "choreographed federated learning of generative event models"
-    keywords = [
+    description     = "choreographed federated learning of generative event models"
+    keywords        = [
         "federated learning",
         "generative event models",
         "configurable training",
     ]
-    license = "MIT"
-    license-files = [ "LICEN[CS]E.*" ]
-    name = "coreopsis"
-    readme = { file = "README.md", content-type = "text/markdown" }
+    license         = "MIT"
+    license-files   = [ "LICEN[CS]E.*" ]
+    name            = "coreopsis"
+    readme          = { file = "README.md", content-type = "text/markdown" }
     requires-python = ">=3.11"
-    version = "26.6.0"
+    version         = "26.6.0"
 
     [project.scripts]
         coreopsis = "coreopsis.cli:main"
@@ -64,7 +64,7 @@
         serverapp = "coreopsis.server_app:app"
 
     [tool.flwr.app.config]
-        datasets = '''
+        datasets           = '''
         [
             "mimic-icu-3.0.0", "ucmc-icu-3.0.0", "nu_cdh-icu-3.0.0", "nu_dh-icu-3.0.0",
             "nu_hh-icu-3.0.0", "nu_kh-icu-3.0.0", "nu_lfh-icu-3.0.0",
@@ -82,11 +82,11 @@
             "eicu-458-icu-3.0.0"
         ]
         '''
-        fed-strategy = "FedAvg" # options: FedAvg, FedAvgM, FedAdam
-        num-server-rounds = 10
-        output-home = "output"
+        fed-strategy       = "FedAvg"  # options: FedAvg, FedAvgM, FedAdam
+        num-server-rounds  = 10
+        output-home        = "output"
         processed-data-dir = "processed"
-        training-config = "src/coreopsis/config/training.yaml"
+        training-config    = "src/coreopsis/config/training.yaml"
 
 [tool.flwr.federations]
     default = "standard"
@@ -133,3 +133,15 @@
 
     [tool.setuptools.package-data]
         "coreopsis.config" = [ "*.yaml" ]
+
+[tool.tombi.format.rules]
+    array-bracket-space-width       = 1
+    indent-sub-tables               = true
+    indent-table-key-value-pairs    = true
+    indent-width                    = 4
+    key-value-equals-sign-alignment = true
+    line-ending                     = "lf"
+    line-width                      = 80
+
+[tool.tombi.schema]
+    enabled = false
