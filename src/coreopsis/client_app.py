@@ -20,6 +20,14 @@ from flwr.common.logger import log
 from coreopsis.task import get_weights, set_weights, unpack_context
 from cotorra.trainer import Trainer
 
+# how a federated fit departs from the training config's `training_args`, which
+# `cotorra tune` uses as they are. No evaluations inside a fit: they choose no
+# checkpoint here, and the server has the aggregate evaluated itself, yet ten
+# passes over a client's tuning split each round cost more than its training. And
+# a warmup over each round's first 5% of steps, as each round starts a fresh AdamW,
+# whose first updates, before its moment estimates settle, are the largest
+FIT_ARGS = {"eval_strategy": "no", "warmup_steps": 0.05}
+
 
 class FlowerClient(NumPyClient):
     def __init__(self, context: Context):
@@ -28,7 +36,12 @@ class FlowerClient(NumPyClient):
         self.pid = self.context.node_config["partition-id"]
         self.dset = dsets[self.pid]
         training_cfg, processed_data_dir, output_home = unpack_context(context)
-        self.ct = Trainer(training_cfg, processed_data_dir / self.dset, output_home)
+        self.ct = Trainer(
+            training_cfg,
+            processed_data_dir / self.dset,
+            output_home,
+            training_args=FIT_ARGS,
+        )
         self.ct.trainer.model_init = None
 
         self.created = time.time()

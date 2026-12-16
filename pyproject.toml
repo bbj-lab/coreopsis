@@ -65,22 +65,23 @@
     [tool.flwr.app.config]
         datasets           = '''
         [
-            "mimic-icu-3.0.0", "ucmc-icu-3.0.0", "nu_cdh-icu-3.0.0", "nu_dh-icu-3.0.0",
-            "nu_hh-icu-3.0.0", "nu_kh-icu-3.0.0", "nu_lfh-icu-3.0.0",
-            "nu_mh-icu-3.0.0", "nu_nmh-icu-3.0.0", "nu_ph-icu-3.0.0", "rush-icu-3.0.0",
-            "eicu-73-icu-3.0.0", "eicu-122-icu-3.0.0", "eicu-148-icu-3.0.0",
-            "eicu-165-icu-3.0.0", "eicu-167-icu-3.0.0", "eicu-176-icu-3.0.0",
-            "eicu-183-icu-3.0.0", "eicu-188-icu-3.0.0", "eicu-199-icu-3.0.0",
-            "eicu-208-icu-3.0.0", "eicu-243-icu-3.0.0", "eicu-248-icu-3.0.0",
-            "eicu-252-icu-3.0.0", "eicu-264-icu-3.0.0", "eicu-281-icu-3.0.0",
-            "eicu-283-icu-3.0.0", "eicu-300-icu-3.0.0", "eicu-307-icu-3.0.0",
-            "eicu-331-icu-3.0.0", "eicu-338-icu-3.0.0", "eicu-345-icu-3.0.0",
-            "eicu-365-icu-3.0.0", "eicu-394-icu-3.0.0", "eicu-411-icu-3.0.0",
-            "eicu-413-icu-3.0.0", "eicu-416-icu-3.0.0", "eicu-417-icu-3.0.0",
-            "eicu-420-icu-3.0.0", "eicu-443-icu-3.0.0", "eicu-449-icu-3.0.0",
-            "eicu-458-icu-3.0.0"
+            "MIMIC-2.1-icu", "UCMC-2.1-icu", "nu_cdh-2.1-icu", "nu_dh-2.1-icu",
+            "nu_hh-2.1-icu", "nu_kh-2.1-icu", "nu_lfh-2.1-icu", "nu_mh-2.1-icu",
+            "nu_nmh-2.1-icu", "nu_ph-2.1-icu", "RUSH-2.1-icu", "Amsterdam-2.1-icu",
+            "eicu-73-2.1-icu", "eicu-110-2.1-icu", "eicu-122-2.1-icu",
+            "eicu-148-2.1-icu", "eicu-165-2.1-icu", "eicu-167-2.1-icu",
+            "eicu-176-2.1-icu", "eicu-183-2.1-icu", "eicu-188-2.1-icu",
+            "eicu-199-2.1-icu", "eicu-208-2.1-icu", "eicu-243-2.1-icu",
+            "eicu-248-2.1-icu", "eicu-252-2.1-icu", "eicu-264-2.1-icu",
+            "eicu-281-2.1-icu", "eicu-283-2.1-icu", "eicu-300-2.1-icu",
+            "eicu-307-2.1-icu", "eicu-331-2.1-icu", "eicu-338-2.1-icu",
+            "eicu-345-2.1-icu", "eicu-365-2.1-icu", "eicu-394-2.1-icu",
+            "eicu-411-2.1-icu", "eicu-413-2.1-icu", "eicu-416-2.1-icu",
+            "eicu-417-2.1-icu", "eicu-420-2.1-icu", "eicu-443-2.1-icu",
+            "eicu-449-2.1-icu", "eicu-458-2.1-icu"
         ]
         '''
+        evaluate-every     = 10  # rounds between evaluations; the last is always evaluated
         fed-strategy       = "FedAvg"  # options: FedAvg, FedAvgM, FedAdam
         num-server-rounds  = 10
         output-home        = "output"
@@ -93,17 +94,17 @@
     [tool.flwr.federations.local]
         options.backend.client-resources.num-cpus = 0.3
         options.backend.client-resources.num-gpus = 0
-        options.num-supernodes                    = 42
+        options.num-supernodes                    = 44
 
     [tool.flwr.federations.minimal]
         options.backend.client-resources.num-cpus = 1
         options.backend.client-resources.num-gpus = 1
-        options.num-supernodes                    = 42
+        options.num-supernodes                    = 44
 
     [tool.flwr.federations.standard]
         options.backend.client-resources.num-cpus = 1
         options.backend.client-resources.num-gpus = 1
-        options.num-supernodes                    = 42
+        options.num-supernodes                    = 44
 
 [tool.ruff]
     extend-exclude = [ "*.md" ]

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 
 """
-a version of FedAvg(M) that saves the model after each training round
+versions of Flower's strategies that save the model after each training round,
+and have it evaluated only every so many rounds
 """
 
 import flwr as fl
@@ -37,6 +38,17 @@ class SaveModelMixin(fl.server.strategy.Strategy):
         self.net.save_pretrained(output_home / f"coreopsis-round-{server_round}")
 
         return aggregated_parameters, aggregated_metrics
+
+    def configure_evaluate(self, server_round: int, parameters, client_manager):
+        # each client's evaluation builds a trainer and passes over its whole
+        # tuning split, so the aggregate is evaluated only every `evaluate-every`
+        # rounds, and after the last; Flower skips a round given no clients
+        run_config = self.context.run_config
+        every = max(int(run_config.get("evaluate-every", 1)), 1)
+        last = int(run_config["num-server-rounds"])
+        if server_round % every and server_round != last:
+            return []
+        return super().configure_evaluate(server_round, parameters, client_manager)
 
 
 class SaveFedAvg(SaveModelMixin, fl.server.strategy.FedAvg):

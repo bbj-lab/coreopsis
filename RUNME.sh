@@ -109,75 +109,76 @@ for ds in "${dsets[@]}" "all-${vers}-icu" "${dsets_agg[@]}" "all-${vers}-icu-agg
 		recipes/run_tuning.sh
 done
 
-export num_server_rounds=30
-nsets=${#dsets[@]}
-dsets_cfg=$(printf '"%s",' "${dsets[@]}")
-dsets_cfg=${dsets_cfg%,}
-output_home="output/c-fedavg${num_server_rounds}"
-export dsets nsets dsets_cfg output_home
-sbatch --export=ALL \
-	recipes/run_federated.sh
+# federated learning: `fed_run <strategy> <rounds> <suffix>` submits a run over all
+# datasets in one version (suffix "" or -agg) to output/c-<strategy><rounds><suffix>;
+# bbj_priority caps the whole qos at 4 gpus, so each run takes 2 and two can run side
+# by side
+fed_run() (
+	run=c-${1,,}$2$3
+	fed_dsets=("${dsets[@]/%/$3}")
+	dsets_cfg=$(printf '"%s",' "${fed_dsets[@]}")
+	export fed_strategy=$1 num_server_rounds=$2 nsets=${#fed_dsets[@]}
+	export dsets_cfg=${dsets_cfg%,} output_home=output/${run}
+	sbatch --export=ALL \
+		--job-name=${run} \
+		--gres=gpu:2 \
+		recipes/run_federated.sh
+)
+
+# a separate federated run for each version, over 100 rounds, as each round trains a
+# client on 10/rounds epochs of its own data: at 30, the largest sites took ~1-2k
+# steps between averages. The round ablation, and scoring, use ablation_rounds
+num_server_rounds=100
+ablation_rounds=(1 5 10 30 50)
+for sfx in "" -agg; do
+	fed_run FedAvg ${num_server_rounds} "${sfx}"
+done
 
 # # ablate over server rounds
-# for num_server_rounds in 1 5 10 50; do
-# 	export num_server_rounds
-# 	dsets=(mimic-icu ucmc-icu nu-icu)
-# 	nsets=${#dsets[@]}
-# 	dsets_cfg=$(printf '"%s",' "${dsets[@]}")
-# 	dsets_cfg=${dsets_cfg%,}
-# 	output_home="output/c-fedavg${num_server_rounds}"
-# 	export dsets nsets dsets_cfg output_home
-# 	sbatch --export=ALL \
-# 		--gres=gpu:$nsets \
-# 		recipes/run_federated.sh
-# done
-
-# # ablate over strategy
-# for fed_strategy in FedAvgM FedAdam; do
-# 	export fed_strategy
-# 	export num_server_rounds=10
-
-# 	# run federated learning on all datasets
-# 	dsets=(mimic-icu ucmc-icu nu-icu)
-# 	nsets=${#dsets[@]}
-# 	dsets_cfg=$(printf '"%s",' "${dsets[@]}")
-# 	dsets_cfg=${dsets_cfg%,}
-# 	output_home="output/c-${fed_strategy,,}${num_server_rounds}"
-# 	export dsets nsets dsets_cfg output_home
-# 	sbatch --export=ALL \
-# 		--gres=gpu:$nsets \
-# 		recipes/run_federated.sh
-# done
-
-# # rep-based scoring
-# for ds in mimic-icu ucmc-icu nu-icu; do
-# 	mdls=(
-# 		cxxx-{mimic-icu,ucmc-icu,nu-icu,all}-005/mdl-cotorra
-# 		c-${ds}-{{001..010},{015..100..5}}/mdl-cotorra
-# 		c-fedavg1/coreopsis-round-1
-# 		c-fedavg5/coreopsis-round-5
-# 		c-fedavg10{,-mc,-mn,-cn}/coreopsis-round-10
-# 		c-fed{avgm,adam}10/coreopsis-round-10
-# 		c-fedavg50/coreopsis-round-50
-# 		c-all/mdl-cotorra
-# 	)
-# 	for mdl in "${mdls[@]}"; do
-# 		cotorra extract \
-# 			--extraction-config ${config_home}/extraction.yaml \
-# 			--processed-data-home processed/${ds} \
-# 			--model-home output/${mdl} \
-# 			--output-home "processed/${ds}/mdl-$(dirname ${mdl})"
-# 		cp processed/${ds}/*.{yaml,parquet} "processed/${ds}/mdl-$(dirname ${mdl})"
-# 		cotorra rep-based-score \
-# 			--scoring-config ${config_home}/scoring.yaml \
-# 			--processed-data-home "processed/${ds}/mdl-$(dirname ${mdl})" \
-# 			--model-home output/${mdl} \
-# 			--estimator logistic-CV
+# for n in "${ablation_rounds[@]}"; do
+# 	for sfx in "" -agg; do
+# 		fed_run FedAvg ${n} "${sfx}"
 # 	done
 # done
 
+# # ablate over strategy, at the main runs' number of rounds
+# for strategy in FedAvgM FedAdam; do
+# 	for sfx in "" -agg; do
+# 		fed_run ${strategy} ${num_server_rounds} "${sfx}"
+# 	done
+# done
+
+# # rep-based scoring: a job for each site in each version scores the site's held-out
+# # data by every model of that version: every site's (its own and the transfers), the
+# # pooled one, and the federated ones. jobs skip models not yet trained or already
+# # scored, so this can be rerun as models land
+# for sfx in "" -agg; do
+# 	mdls=(
+# 		"${dsets[@]/%/${sfx}/mdl-cotorra}"
+# 		all-${vers}-icu${sfx}/mdl-cotorra
+# 		c-fed{avg,avgm,adam}${num_server_rounds}${sfx}/coreopsis-round-${num_server_rounds}
+# 	)
+# 	for n in "${ablation_rounds[@]}"; do
+# 		mdls+=(c-fedavg${n}${sfx}/coreopsis-round-${n})
+# 	done
+# 	for ds in "${dsets[@]/%/${sfx}}"; do
+# 		ds=${ds} mdls="${mdls[*]}" sbatch --export=ALL \
+# 			--job-name=${ds} \
+# 			recipes/run_scoring.sh
+# 	done
+# done
+
+# # baseline: cotorra's LightGBM-EHR (Luke Solo's lightgbm-ehr), fit on each site's
+# # own train split by a 50-trial search per outcome, stopped early on its tuning split,
+# # and scored on its held-out split. It reads meds.parquet, not tokens, and its inputs
+# # are the same in both versions, so one run per site serves both
+# for ds in "${dsets[@]}"; do
+# 	sbatch --export=ALL,ds=$ds,config_home=$config_home \
+# 		--job-name=$ds \
+# 		recipes/run_baseline.sh
+# done
+
 python3 recipes/demographics.py
-# python3 recipes/baselines.py
 # python3 recipes/postprocessing.py 2>&1 | tee logs/postprocessing.log
 # python3 recipes/tokenwise.py
 # python3 recipes/plotting.py

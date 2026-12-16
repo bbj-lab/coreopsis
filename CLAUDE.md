@@ -62,7 +62,7 @@ ruff check . --fix
 coreopsis run .                    # default federation ("standard")
 coreopsis run . local              # named federation; cpu-only, for smoke tests
 coreopsis run . standard --stream \
-  --run-config "'num-server-rounds'=10 'datasets'='[\"mimic-icu-3.0.0\"]'" \
+  --run-config "'num-server-rounds'=10 'datasets'='[\"MIMIC-2.1-icu\"]'" \
   --federation-config "options.num-supernodes=1"   # one supernode per dataset
 ```
 
@@ -76,27 +76,29 @@ string; all subcommands are Flower's.
 
 1. **`pyproject.toml`** `[tool.flwr.app.config]` — top-level federated run
    parameters: `datasets` (JSON array, one client partition per entry),
-   `fed-strategy` (`FedAvg`/`FedAvgM`/`FedAdam`), `num-server-rounds`, and the
-   `processed-data-dir` / `output-home` / `training-config` paths. Federations
-   (`local`/`minimal`/`standard`) under `[tool.flwr.federations]` set supernode
-   count and CPU/GPU resources (`minimal` and `standard` are currently identical;
-   `local` is the cpu-only one). Override any of these at the CLI with
-   `--run-config` / `--federation-config`. RUNME does not read the `datasets`
-   table: it globs `data-raw/*-icu-3.0.0` and passes that list (and a matching
-   `num-supernodes`) through `run_federated.sh`, so the table only governs runs
-   launched by hand. Two things that bite: `options.num-supernodes` must equal
-   `len(datasets)`, and nothing checks it — clients index into that list by
+   `fed-strategy` (`FedAvg`/`FedAvgM`/`FedAdam`), `num-server-rounds`,
+   `evaluate-every` (the aggregate is evaluated every that many rounds, and after
+   the last; default 10), and the `processed-data-dir` / `output-home` /
+   `training-config` paths. Federations (`local`/`minimal`/`standard`) under
+   `[tool.flwr.federations]` set supernode count and CPU/GPU resources (`minimal`
+   and `standard` are currently identical; `local` is the cpu-only one). Override
+   any of these at the CLI with `--run-config` / `--federation-config`. RUNME
+   does not read the `datasets` table: it globs `data-raw/*-2.1-icu` and passes
+   that list, then its `-agg` twin (each with a matching `num-supernodes`),
+   through `run_federated.sh` in two separate runs, so the table only governs
+   runs launched by hand. Two things that bite: `options.num-supernodes` must
+   equal `len(datasets)`, and nothing checks it — clients index into that list by
    `partition-id`, so too few supernodes silently drops the trailing datasets and
    too many raises `IndexError`; and the server initializes from the **last**
-   entry, while RUNME learns the tokenizer from `ref` (`mimic-icu-3.0.0`).
+   entry, while RUNME learns the tokenizer from `ref` (`MIMIC-2.1-icu`).
    `server_app.py` also reads `fraction-fit` / `fraction-evaluate` from the run
    config, but neither is declared in the table, so both stay at their `1.0`
    default until you add them there.
 2. **`src/coreopsis/config/*.yaml`** — the cotorra/cocoa configs (`collation`,
    `tokenization`, `winnowing`, `training`, `extraction`, `scoring`). There is a
    single training config, `training.yaml`, used both by the per-dataset
-   `cotorra train` runs and by federated runs (it is the `pyproject.toml`
-   default, and `run_federated.sh` passes it explicitly). It defines a small
+   `cotorra tune` runs and by federated runs (it is the `pyproject.toml` default,
+   and `run_federated.sh` passes it explicitly). It defines a small
    Llama-3.2-1B–derived model (hidden size 1024, 9 layers, 8 heads,
    `max_seq_len` 4096) plus HF `training_args`, and sets `custom_loss: false`.
    - `n_epochs: 10` is cotorra's, not hf's: the `Loader` repeats the training
@@ -112,6 +114,13 @@ string; all subcommands are Flower's.
      the best checkpoint by `eval_loss`; federated clients then wrote their
      `checkpoint-<step>` dirs into the shared `output-home`, where concurrent
      clients' could collide.
+   - Federated clients depart from it in two `training_args`, set by `FIT_ARGS`
+     in `client_app.py` rather than in the yaml, which `cotorra tune` shares:
+     `eval_strategy: "no"`, since no checkpoint rides on those evaluations and
+     ten passes over a client's tuning split per round cost more than its
+     training (Amsterdam's tuning split is 39% the size of its train split); and
+     `warmup_steps: 0.05`, which hf reads, below 1, as a fraction of the run, so
+     each round warms up over its first 5% of steps.
    - Under transformers 5, `from_config` takes its dtype from the base
      `meta-llama/Llama-3.2-1B` config, so the model is built and trained in
      **bf16** (weights and optimizer state; `bf16` mixed precision stays
@@ -142,23 +151,34 @@ in `datasets`).
   Each round applies a cosine-decayed learning rate and trains on a single
   **shard** of the (`n_epochs`-fold repeated) training set
   (`num_shards = num-server-rounds`, `index = round-1`), so the loader's passes
-  over the data are spread across all rounds. Because the `Trainer` is rebuilt
-  each round, the decay multiplies the config's `learning_rate` rather than
-  compounding. Both `fit` and `evaluate` end in a `finally: self._release()`,
-  which is **load-bearing**, not hygiene. cotorra hands hf's `Trainer` its own
-  bound `collate_fn`/`model_init` as `data_collator`/`model_init`, so the two
-  objects hold each other and refcounting alone never frees the model hf put on
-  the GPU; the GPU fills up within a round or two if that cycle survives. With
-  accelerate < 1.5 there was a second retainer: `GradientState` keeps
-  `_shared_state` on the **class**, and `train()` left this round's dataloader
-  (whose collate_fn is that same bound method) in its `dataloader_references`, so
-  a process-global pinned weights, grads, and optimizer state, ~1.3 GB per
-  client. From 1.5 on (now the floor) those references are weakrefs and
-  `active_dataloader` is a read-only property derived from them. Assigning to it
-  raises, and because `_release` runs in a `finally`, the exception replaces the
-  round's result — the old `gs.active_dataloader = None` did exactly that until
-  it was removed. `_release` still calls `accelerator.free_memory()` and resets
-  `dataloader_references`, which now only drops dead weakrefs.
+  over the data are spread across all rounds; the loader's fixed seed gives every
+  round the same shuffle, so the rounds' shards partition it. Because the
+  `Trainer` is rebuilt each round, the decay multiplies the config's
+  `learning_rate` rather than compounding, and each round starts a fresh AdamW
+  and its own hf schedule. That schedule is hf's default (the config sets none):
+  linear from the round's cosine peak to zero, after the warmup `FIT_ARGS` adds,
+  so the rate across a run is a sawtooth under the cosine, and its sum about half
+  that of a single-site fit at the same base rate (except at one round, which is
+  that fit's schedule plus the warmup). Every client takes 10/`num-server-rounds`
+  epochs of its own data per round, so local steps scale with site size (at 30
+  rounds, ~2k for Amsterdam, ≤165 for the sites under 8.1M tokens), and FedAvg
+  then weights each client by `len(shard)` again: to first order the aggregate
+  weights sites by size squared, not size, whatever the number of rounds. Both
+  `fit` and `evaluate` end in a `finally: self._release()`, which is
+  **load-bearing**, not hygiene. cotorra hands hf's `Trainer` its own bound
+  `collate_fn`/`model_init` as `data_collator`/`model_init`, so the two objects
+  hold each other and refcounting alone never frees the model hf put on the GPU;
+  the GPU fills up within a round or two if that cycle survives. With accelerate
+  < 1.5 there was a second retainer: `GradientState` keeps `_shared_state` on the
+  **class**, and `train()` left this round's dataloader (whose collate_fn is that
+  same bound method) in its `dataloader_references`, so a process-global pinned
+  weights, grads, and optimizer state, ~1.3 GB per client. From 1.5 on (now the
+  floor) those references are weakrefs and `active_dataloader` is a read-only
+  property derived from them. Assigning to it raises, and because `_release` runs
+  in a `finally`, the exception replaces the round's result — the old
+  `gs.active_dataloader = None` did exactly that until it was removed. `_release`
+  still calls `accelerator.free_memory()` and resets `dataloader_references`,
+  which now only drops dead weakrefs.
 
   One `ClientAppActor` serves **every** client whenever
   `client-resources.num-gpus` is the whole device (Ray can then schedule only one
@@ -177,6 +197,9 @@ in `datasets`).
   (looked up as `Save{fed-strategy}` in the server). Snapshots land in
   `output-home/coreopsis-round-<N>` as HF `save_pretrained` dirs; that name is
   what RUNME's (currently commented-out) scoring loop consumes as `--model-home`.
+  Its `configure_evaluate` hands Flower no clients except every `evaluate-every`
+  rounds and at the last, and Flower skips evaluation in a round given none, so
+  the run's distributed losses list only those rounds.
 - [src/coreopsis/task.py](src/coreopsis/task.py) — weight (de)serialization
   to/from numpy (`get_weights`/`set_weights`; weights travel as float32, since
   numpy has no bf16) and `unpack_context` (resolves config/data/output paths from
@@ -190,46 +213,95 @@ It is a transcript, not an idempotent script — the `sbatch` steps fan out
 asynchronously, so the later stages assume the earlier jobs have finished. The
 live steps are:
 
-1. `recipes/preprocessing.py` carves the ICU cohort out of `data-raw/<h>-3.0.0`
-   for `mimic`, `ucmc`, `nu`, `rush`, and `eicu`: each patient's first
+1. `recipes/preprocessing.py` carves the ICU cohort out of the CLIF 2.1 data
+   (`bbj-lab/data/CLIF/<h>-2.1-procd` on the cluster share) for `Amsterdam`,
+   `eICU`, `MIMIC`, `NU`, `RUSH`, and `UCMC`: each patient's first
    hospitalization at age ≥18, ≥24h long, with an ICU stay starting in the first
    24h. NU and eICU are split by the hospital of that first ICU stay, keeping
-   hospitals with ≥1000 patients, into `data-raw/<hospital>-icu-3.0.0`
-   (`nu_<hosp>`, `eicu-<id>`); the others go to `data-raw/<h>-icu-3.0.0`.
-2. RUNME globs `data-raw/*-icu-3.0.0` for its dataset list, then `cocoa collate`
-   → `cocoa tokenize` (tokenizer learned on `ref=mimic-icu-3.0.0`, applied to the
-   rest) → `cocoa winnow` → `cocoa combine-datasets` (builds
-   `processed/all-icu-3.0.0`). `winnowing.yaml` sets a 24h `threshold` and a 24h
+   hospitals with ≥1000 patients, into `data-raw/<hospital>-2.1-icu`
+   (`nu_<hosp>`, `eicu-<id>`); the others go to `data-raw/<h>-2.1-icu`. Given
+   dataset names as arguments (e.g. `eicu-420-2.1-icu`), it rebuilds only those;
+   RUNME passes none.
+2. RUNME globs `data-raw/*-2.1-icu` for its dataset list (44 datasets), then
+   `cocoa collate` → `cocoa tokenize` (tokenizer learned on `ref=MIMIC-2.1-icu`,
+   applied to the rest) → `cocoa winnow` → `cocoa combine-datasets` (builds
+   `processed/all-2.1-icu`). `winnowing.yaml` sets a 24h `threshold` and a 24h
    `horizon_after_threshold_s`, so the task is "from the first day, predict what
    happens in the next"; the `*_past` / `*_future` columns in
-   `*_for_inference.parquet` are that split.
-3. `cotorra train` on each dataset plus `all-icu-3.0.0` (SLURM,
-   [recipes/run_training.sh](recipes/run_training.sh), `training.yaml` →
-   `output/<dataset>/`).
-4. One federated run over all the globbed datasets, FedAvg for 30 rounds (SLURM,
-   [recipes/run_federated.sh](recipes/run_federated.sh): 4 GPUs, one per client,
-   `num-supernodes` = number of datasets → `output/c-fedavg30/`).
+   `*_for_inference.parquet` are that split. Each dataset also gets an
+   agglomerated-vocab twin, `processed/<ds>-agg`, built from the same collation:
+   its vocabulary starts as `ref`'s, each other dataset in turn keeps every word
+   so far at its token and appends the words new to its training split, and every
+   `-agg` dataset (`ref`'s included) is then retokenized against the finished
+   vocabulary, `processed/vocab-2.1-icu-agg.yaml`, so all share one vocabulary
+   size but keep their own bins. The twins are winnowed and combined like the
+   originals, into `processed/all-2.1-icu-agg`; `combine-datasets` warns there
+   that the `tokenizer.yaml` files differ, which is expected (they share their
+   lookup, not their bins or counts). Since the chain feeds the shared
+   vocabulary, changing any dataset's training split means rebuilding every
+   `-agg` dataset and `all-2.1-icu-agg`.
+3. `cotorra tune` on all 90 datasets: each of the 44 plus `all-2.1-icu`, in both
+   versions (SLURM, [recipes/run_tuning.sh](recipes/run_tuning.sh): `bbjq` /
+   `bbj_priority`, 1 GPU and a 3-day limit per job, `training.yaml` →
+   `output/<dataset>/`, logging to `logs/tuning-<dataset>-<jobid>.stdout`). The
+   jobs draw on the same 4-GPU `bbj_priority` cap as step 4's runs.
+4. Two federated runs over all the globbed datasets, FedAvg for 100 rounds each
+   (at 30, the largest sites took ~1–2k local steps between averages): one over
+   `processed/<ds>` → `output/c-fedavg100/`, and one over the agglomerated-vocab
+   `-agg` versions → `output/c-fedavg100-agg/` (SLURM,
+   [recipes/run_federated.sh](recipes/run_federated.sh), which logs to
+   `logs/federated-<run>.log`; `num-supernodes` = number of datasets).
+   `bbj_priority` caps the whole QOS at 4 GPUs, so each run gets 2 and the two
+   can run side by side, each GPU serving one client at a time. RUNME submits
+   every federated run through its `fed_run <strategy> <rounds> <suffix>`, which
+   names the run `c-<strategy, lowercased><rounds><suffix>`.
 5. `recipes/demographics.py`, which reads the dataset list from `dsets_csv` in
    the environment.
 
-Everything after that is commented out: the round and strategy ablations, the
-`cotorra extract` → `cotorra rep-based-score --estimator logistic-CV` loop, and
-`baselines` → `postprocessing` → `tokenwise` → `plotting` → `analyze-site-data`.
-Those still target the earlier three-site experiment (`mimic-icu`, `ucmc-icu`,
-`nu-icu`), and expect models the current RUNME does not produce: `c-<ds>`,
-`c-<ds>-NNN` data-fraction sweeps, `cxxx-<ds>-005` (`GEM-*`) runs,
-`c-fedavg{1,5,10,50}`, `c-fed{avgm,adam}10`, and the leave-one-site-out
-`c-fedavg10-{mc,mn,cn}`. `demographics.py` also still uses the pre-v3 names `all`
-and `ucmc-icu`, which have no `processed/` dirs under v3 naming, so it needs
-updating before it can finish.
+Everything after that is commented out. The round ablation
+(`c-fedavg{1,5,10,30,50}`, from RUNME's `ablation_rounds`) and the strategy
+ablation (`c-fed{avgm,adam}100`, at the main runs' 100 rounds) call `fed_run`
+once per version. Rep-based scoring submits one SLURM job per site and version
+([recipes/run_scoring.sh](recipes/run_scoring.sh), 88 jobs). Each job scores the
+site's held-out data with all 53 models of its version: the 44 site models (its
+own plus the cross-site transfers), the pooled `all-2.1-icu` model, and the 8
+federated ones. `cotorra extract` names its files after the model dir's last
+component, which models share (`mdl-cotorra`, `coreopsis-round-<N>`), so each
+model writes to its own dir, `processed/<ds>/mdl-<model's output dir>/`. That dir
+holds symlinks to the site's `tokenizer.yaml` and `*_for_inference.parquet`,
+which the scorer reads from beside the features; copies for every model would run
+to hundreds of GB. The jobs skip models that aren't trained yet or are already
+scored, so the block can be rerun as models land; delete a model's dir to rescore
+it. The baseline is Luke Solo's LightGBM-EHR in cotorra
+(`cotorra baseline-score --baseline lightgbm-ehr`), submitted as one CPU job per
+site ([recipes/run_baseline.sh](recipes/run_baseline.sh): `tier2q`, 16 CPUs, a
+2-day limit, 44 jobs). It fits on the site's own train split, searching 50 trials
+per outcome over per-code statistics of the `meds.parquet` rows before the
+threshold and over LightGBM's parameters, and selects by AUROC on the tuning
+split. It writes the scores, each outcome's trials and its ensemble to
+`processed/<ds>/bl-lightgbm-ehr/`, and saves nothing until every outcome is done.
+Its inputs (`meds.parquet`, and each inference table's subjects, cut times and
+labels) are identical in the two versions, so it runs only on the plain datasets.
+The scorer refits on every run, so a transfer or pooled baseline would repeat the
+search for every site pair. It replaced `recipes/baselines.py`, which RUNME no
+longer runs. `postprocessing` → `tokenwise` → `plotting` → `analyze-site-data`
+still target the earlier three-site experiment (`mimic-icu`, `ucmc-icu`,
+`nu-icu`). They expect models the current RUNME does not produce: `c-<ds>` (site
+models are now plain `<ds>`, scored as `mdl-<ds>`), `c-<ds>-NNN` data-fraction
+sweeps, `cxxx-<ds>-005` (`GEM-*`) runs, `c-fed{avgm,adam}10`, and the
+leave-one-site-out `c-fedavg10-{mc,mn,cn}`. `demographics.py` also still uses the
+old names `all` and `ucmc-icu`, which have no `processed/` dirs under v2.1 naming
+(`all-2.1-icu`, `UCMC-2.1-icu`), and labels datasets by splitting on `-icu-`,
+which v2.1 names don't contain, so it needs updating before it can finish.
 
 `postprocessing.py` writes one bootstrap-CI table per experiment as
 `{exp}-{roc,pr}.csv`, where `{exp}` is `tkwz` (per-token), `xfer` (cross-site
 transfer), `mthd` (fed strategy), `rnds` (round sweep), or `frac` (data-fraction
 sweep plus the leave-one-site-out fed models), and prints LaTeX versions; the CI
 cells are numpy `[lo hi]` strings, and the point estimates in the tables and
-figures are CI midpoints. `baselines.py` writes the LR/LGBM baselines over token
-presence/counts as `bl-*.csv`, `tokenwise.py` combines those with `tkwz` into
+figures are CI midpoints. `baselines.py`, no longer run by RUNME, writes LR/LGBM
+baselines over token presence/counts, at default settings, as `bl-*.csv`, which
+`tokenwise.py` still expects; it combines them with `tkwz` into
 `{metric}-by-token.csv`, and `plotting.py` makes plotly PDFs. The evaluated
 outcomes are the tokenizer-vocabulary tokens matching `tokens_of_interest` in
 `scoring.yaml` (12 patterns: `RESP//imv`, `DSCG//expired`, and ten
@@ -241,7 +313,10 @@ installed package. All of them read and write the cluster share directly
 repo's symlinks, except `time-of-outcome.py`, which works out of `~/Downloads`
 and isn't referenced by RUNME. `baselines.py`, `postprocessing.py`, and
 `demographics.py` take their dataset list from the `dsets_csv` environment
-variable RUNME exports.
+variable RUNME exports. The `run_*.sh` SLURM wrappers (`run_tuning.sh`,
+`run_federated.sh`, `run_scoring.sh`, `run_baseline.sh`) are the exception to the
+above: RUNME submits them from the repo root, and they work through its relative
+paths.
 
 ## Conventions
 
@@ -251,14 +326,14 @@ variable RUNME exports.
   `data-raw/` or `logs/` (only `*.log`, so the SLURM `*.stdout` files are
   untracked-but-visible).
 - Weights & Biases logging is currently **off**: `training.yaml` sets
-  `report_to: none`. Both SLURM scripts carry an `export WANDB_MODE=offline`, but
-  commented out. The project name to use when re-enabling it is `coreopsis`
-  (already set under `wandb:` in `training.yaml`).
-- Both SLURM scripts also have `export HF_HUB_OFFLINE=1` commented out, so
-  compute nodes fetch the `meta-llama/Llama-3.2-1B` config the model derives from
-  from the Hub unless it is cached. That repo is gated, so a node needs either an
-  HF token or a cached copy; on nodes without network access, uncomment the
-  export and make sure the config is in the local HF cache.
+  `report_to: none`. Both SLURM scripts export `WANDB_MODE=offline`, which only
+  matters once it is back on. The project name to use when re-enabling it is
+  `coreopsis` (already set under `wandb:` in `training.yaml`).
+- Both SLURM scripts also export `HF_HUB_OFFLINE=1`, so compute nodes never ask
+  the Hub for the `meta-llama/Llama-3.2-1B` config the model derives from: it
+  must already be in the local HF cache, and since that repo is gated, caching it
+  takes an HF token. The scripts source `~/.bashrc`, so an `HF_HOME` exported
+  there tells them where that cache is.
 - yaml/markdown formatting via prettier (`.prettierrc.toml`; prose wraps at 81
   columns, `proseWrap = "always"`, but yaml at 100), and toml via tombi's VS Code
   extension (`[tool.tombi]` in `pyproject.toml`; `tombi format`, on PyPI, does
