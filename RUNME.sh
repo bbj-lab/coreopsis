@@ -116,6 +116,9 @@ done
 fed_run() (
 	run=c-${1,,}$2$3
 	fed_dsets=("${dsets[@]/%/$3}")
+	# the pooled all-* datasets join no federated run: combine-datasets writes them to
+	# processed/, so the data-raw/ glob behind dsets shouldn't find them
+	[[ " ${fed_dsets[*]} " != *" all-"* ]] || { echo "fed_run: all-* in dsets" >&2; exit 1; }
 	dsets_cfg=$(printf '"%s",' "${fed_dsets[@]}")
 	export fed_strategy=$1 num_server_rounds=$2 nsets=${#fed_dsets[@]}
 	export dsets_cfg=${dsets_cfg%,} output_home=output/${run}
@@ -134,49 +137,49 @@ for sfx in "" -agg; do
 	fed_run FedAvg ${num_server_rounds} "${sfx}"
 done
 
-# # ablate over server rounds
-# for n in "${ablation_rounds[@]}"; do
-# 	for sfx in "" -agg; do
-# 		fed_run FedAvg ${n} "${sfx}"
-# 	done
-# done
+# ablate over server rounds
+for n in "${ablation_rounds[@]}"; do
+	for sfx in "" -agg; do
+		fed_run FedAvg ${n} "${sfx}"
+	done
+done
 
-# # ablate over strategy, at the main runs' number of rounds
-# for strategy in FedAvgM FedAdam; do
-# 	for sfx in "" -agg; do
-# 		fed_run ${strategy} ${num_server_rounds} "${sfx}"
-# 	done
-# done
+# ablate over strategy, at the main runs' number of rounds
+for strategy in FedAvgM FedAdam; do
+	for sfx in "" -agg; do
+		fed_run ${strategy} ${num_server_rounds} "${sfx}"
+	done
+done
 
-# # rep-based scoring: a job for each site in each version scores the site's held-out
-# # data by every model of that version: every site's (its own and the transfers), the
-# # pooled one, and the federated ones. jobs skip models not yet trained or already
-# # scored, so this can be rerun as models land
-# for sfx in "" -agg; do
-# 	mdls=(
-# 		"${dsets[@]/%/${sfx}/mdl-cotorra}"
-# 		all-${vers}-icu${sfx}/mdl-cotorra
-# 		c-fed{avg,avgm,adam}${num_server_rounds}${sfx}/coreopsis-round-${num_server_rounds}
-# 	)
-# 	for n in "${ablation_rounds[@]}"; do
-# 		mdls+=(c-fedavg${n}${sfx}/coreopsis-round-${n})
-# 	done
-# 	for ds in "${dsets[@]/%/${sfx}}"; do
-# 		ds=${ds} mdls="${mdls[*]}" sbatch --export=ALL \
-# 			--job-name=${ds} \
-# 			recipes/run_scoring.sh
-# 	done
-# done
+# rep-based scoring: a job for each site in each version scores the site's held-out
+# data by every model of that version: every site's (its own and the transfers), the
+# pooled one, and the federated ones. jobs skip models not yet trained or already
+# scored, so this can be rerun as models land
+for sfx in "" -agg; do
+	mdls=(
+		"${dsets[@]/%/${sfx}/mdl-cotorra}"
+		all-${vers}-icu${sfx}/mdl-cotorra
+		c-fed{avg,avgm,adam}${num_server_rounds}${sfx}/coreopsis-round-${num_server_rounds}
+	)
+	for n in "${ablation_rounds[@]}"; do
+		mdls+=(c-fedavg${n}${sfx}/coreopsis-round-${n})
+	done
+	for ds in "${dsets[@]/%/${sfx}}"; do
+		ds=${ds} mdls="${mdls[*]}" sbatch --export=ALL \
+			--job-name=${ds} \
+			recipes/run_scoring.sh
+	done
+done
 
-# # baseline: cotorra's LightGBM-EHR (Luke Solo's lightgbm-ehr), fit on each site's
-# # own train split by a 50-trial search per outcome, stopped early on its tuning split,
-# # and scored on its held-out split. It reads meds.parquet, not tokens, and its inputs
-# # are the same in both versions, so one run per site serves both
-# for ds in "${dsets[@]}"; do
-# 	sbatch --export=ALL,ds=$ds,config_home=$config_home \
-# 		--job-name=$ds \
-# 		recipes/run_baseline.sh
-# done
+# baseline: cotorra's LightGBM-EHR (Luke Solo's lightgbm-ehr), fit on each site's
+# own train split by a 50-trial search per outcome, stopped early on its tuning split,
+# and scored on its held-out split. It reads meds.parquet, not tokens, and its inputs
+# are the same in both versions, so one run per site serves both
+for ds in "${dsets[@]}"; do
+	sbatch --export=ALL,ds=$ds,config_home=$config_home \
+		--job-name=$ds \
+		recipes/run_baseline.sh
+done
 
 python3 recipes/demographics.py
 # python3 recipes/postprocessing.py 2>&1 | tee logs/postprocessing.log
